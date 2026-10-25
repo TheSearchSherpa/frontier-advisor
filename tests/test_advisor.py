@@ -1,0 +1,236 @@
+import json
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+
+from frontier_advisor.contract import validate
+from frontier_advisor.core import capture, consult, doctor, stale
+from frontier_advisor.process import execute
+from frontier_advisor.providers import decode
+
+FAKE = Path(__file__).with_name("fake_cli.py").resolve()
+
+
+class AdvisorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.brief = self.root / "brief.md"
+        self.brief.write_text("Review the supplied function. $(echo unsafe) & | ` %PATH%", encoding="utf-8")
+        self.source = self.root / "source.py"
+        self.source.write_text("def double(x):\n    return x * 2\n", encoding="utf-8")
+
+    def run_review(self, modes=None, **kwargs):
+        modes = modes or {"codex": "ok"}
+        config = {"executables": {p: [sys.executable, str(FAKE), mode] for p, mode in modes.items()}}
+        return consult(self.root, self.brief, ["source.py"], list(modes), self.root / "runs",
+                       config=config, **kwargs)
+
+    def test_each_adapter_uses_real_subprocess_transport(self):
+        for provider in ("codex", "claude", "gemini", "grok"):
+            with self.subTest(provider=provider):
+                result = self.run_review({provider: "ok"})
+                self.assertEqual(result["status"], "APPROVED")
+                self.assertEqual(len(result["attempts"]), 1)
+
+    def test_sanitized_live_grok_response(self):
+        text = (FAKE.parent / "fixtures/grok-build-1.0.67.json").read_text(encoding="utf-8")
+        review, usage = decode("grok", text, self.root, 262144)
+        validate(review, review["artifact_hash"])
+        self.assertEqual(review["verdict"], "CHANGES_REQUIRED")
+        self.assertIsInstance(usage, dict)
+
+    def test_thread_start_failure_cleans_up_real_child(self):
+        launched = []
+        original = subprocess.Popen
+        def track(*args, **kwargs):
+            proc = original(*args, **kwargs)
+            launched.append(proc)
+            return proc
+        with patch("frontier_advisor.process.subprocess.Popen", side_effect=track), patch(
+                "frontier_advisor.process.threading.Thread.start", side_effect=RuntimeError("cannot start thread")):
+            with self.assertRaises(RuntimeError):
+                execute([sys.executable, "-c", "import time; time.sleep(30)"], self.root, None, 1)
+        self.assertTrue(launched)
+        self.assertIsNotNone(launched[0].poll())
+
+    def test_selected_symlink_retarget_is_stale(self):
+        link = self.root / "selected.py"
+        other = self.root / "other.py"
+        other.write_bytes(self.source.read_bytes())
+        try:
+            link.symlink_to(self.source)
+        except OSError:
+            self.skipTest("Creating symlinks requires OS permission")
+        originals = capture(self.root, self.brief, ["selected.py"], "code", 32768)[2]
+        link.unlink()
+        link.symlink_to(other)
+        self.assertEqual(stale(originals), [str(link)])
+
+    def test_duplicate_target_still_tracks_selected_alias(self):
+        link = self.root / "alias.py"
+        other = self.root / "other.py"
+        other.write_bytes(self.source.read_bytes())
+        try:
+            link.symlink_to(self.source)
+        except OSError:
+            self.skipTest("Creating symlinks requires OS permission")
+        packet, _, originals, _ = capture(self.root, self.brief, ["source.py", "alias.py"], "code", 32768)
+        self.assertEqual(len(packet["evidence"]), 2)  # Brief and one unique source.
+        link.unlink()
+        link.symlink_to(other)
+        self.assertEqual(stale(originals), [str(link)])
+
+    def test_start_failure_attempts_tree_cleanup_after_parent_exits(self):
+        proc = MagicMock()
+        proc.stdout, proc.stderr = io.BytesIO(), io.BytesIO()
+        proc.poll.return_value = 0
+        with patch("frontier_advisor.process.subprocess.Popen", return_value=proc), patch(
+                "frontier_advisor.process.threading.Thread.start", side_effect=RuntimeError("failure")), patch(
+                "frontier_advisor.process.terminate_tree") as cleanup:
+            with self.assertRaises(RuntimeError):
+                execute(["unused"], self.root, None, 1)
+        cleanup.assert_called_once_with(proc)
+
+    def test_more_than_eight_findings_rejected(self):
+        result = self.run_review({"codex": "changes"})
+        answer = result["attempts"][0]["review"]
+        answer["findings"] *= 9
+        with self.assertRaises(ValueError):
+            validate(answer, result["artifact_hash"])
+
+    def test_fallback_only_on_execution_failure(self):
+        result = self.run_review({"codex": "fail", "claude": "ok"})
+        self.assertEqual([a["status"] for a in result["attempts"]], ["failed", "completed"])
+        self.assertEqual(result["status"], "APPROVED")
+
+    def test_negative_review_does_not_shop_for_approval(self):
+        result = self.run_review({"codex": "changes", "claude": "ok"})
+        self.assertEqual(result["status"], "CHANGES_REQUIRED")
+        self.assertEqual(len(result["attempts"]), 1)
+
+    def test_insufficient_evidence_does_not_trigger_fallback(self):
+        result = self.run_review({"codex": "insufficient", "claude": "ok"})
+        self.assertEqual(result["status"], "INCOMPLETE")
+        self.assertEqual(len(result["attempts"]), 1)
+
+    def test_invalid_outputs_never_approve(self):
+        for mode in ("empty", "narration", "wrong_hash", "fail"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_review({"claude": mode})["status"], "INCOMPLETE")
+
+    def test_budget_stops_fallback(self):
+        result = self.run_review({"codex": "fail", "claude": "ok"}, max_calls=1)
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertEqual(result["status"], "INCOMPLETE")
+
+    def test_duplicate_providers_do_not_cycle(self):
+        result = consult(self.root, self.brief, [], ["grok", "grok", "grok"], self.root / "runs",
+                         config={"executables": {"grok": [sys.executable, str(FAKE), "fail"]}}, max_calls=3)
+        self.assertEqual(len(result["attempts"]), 1)
+
+    def test_council_retains_dissent(self):
+        result = self.run_review({"codex": "ok", "claude": "changes"}, mode="council")
+        self.assertEqual(result["status"], "CHANGES_REQUIRED")
+        self.assertEqual(len(result["attempts"]), 2)
+
+    def test_partial_council_is_incomplete(self):
+        result = self.run_review({"codex": "ok", "claude": "fail"}, mode="council")
+        self.assertEqual(result["status"], "INCOMPLETE")
+
+    def test_overbudget_council_rejected_before_call(self):
+        with self.assertRaises(ValueError):
+            self.run_review({"codex": "ok", "claude": "ok"}, mode="council", max_calls=1)
+
+    def test_changes_while_reviewing_mark_result_stale(self):
+        result = self.run_review({"claude": "mutate=" + str(self.source)})
+        self.assertEqual(result["status"], "STALE")
+        self.assertEqual(result["changed_inputs"], [str(self.source)])
+
+    def test_context_budget_rejects_instead_of_truncating(self):
+        with self.assertRaises(ValueError):
+            self.run_review(max_bytes=10)
+
+    def test_path_escape_rejected(self):
+        with self.assertRaises(ValueError):
+            capture(self.root, self.brief, [str(FAKE)], "code", 32768)
+
+    def test_binary_input_rejected(self):
+        self.source.write_bytes(b"a\x00b")
+        with self.assertRaises(ValueError):
+            self.run_review()
+
+    def test_snapshot_hash_deterministic_and_sensitive(self):
+        first = capture(self.root, self.brief, ["source.py"], "code", 32768)[1]
+        self.assertEqual(first, capture(self.root, self.brief, ["source.py"], "code", 32768)[1])
+        self.source.write_text("different", encoding="utf-8")
+        self.assertNotEqual(first, capture(self.root, self.brief, ["source.py"], "code", 32768)[1])
+
+    def test_dry_run_invokes_nothing(self):
+        result = self.run_review({"codex": "fail"}, dry_run=True)
+        self.assertEqual(result["status"], "DRY_RUN")
+        self.assertEqual(result["attempts"], [])
+
+    def test_followup_preserves_round_limit(self):
+        first = self.run_review({"codex": "changes"})
+        self.source.write_text("fixed", encoding="utf-8")
+        second = self.run_review(follow_up=Path(first["run_directory"]) / "result.json")
+        self.assertEqual(second["round"], 2)
+        self.assertEqual(first["chain_id"], second["chain_id"])
+        self.source.write_text("changed again", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.run_review(follow_up=Path(second["run_directory"]) / "result.json", max_rounds=100)
+
+    def test_followup_rejects_unchanged_evidence(self):
+        first = self.run_review()
+        with self.assertRaises(ValueError):
+            self.run_review(follow_up=Path(first["run_directory"]) / "result.json")
+
+    def test_timeout_is_bounded_and_not_approved(self):
+        start = time.monotonic()
+        result = self.run_review({"claude": "timeout"}, timeout=0.2)
+        self.assertEqual(result["attempts"][0]["status"], "timeout")
+        self.assertLess(time.monotonic() - start, 8)
+
+    def test_global_deadline_stops_extra_calls(self):
+        result = self.run_review({"claude": "timeout", "grok": "ok"}, deadline=0.1)
+        self.assertEqual(len(result["attempts"]), 1)
+
+    def test_output_limit_stops_chatty_process(self):
+        result = self.run_review({"claude": "overflow"}, output_limit=1024)
+        self.assertEqual(result["attempts"][0]["status"], "output_limit")
+
+    def test_contradictory_approval_rejected(self):
+        result = self.run_review({"codex": "changes"})
+        answer = result["attempts"][0]["review"]
+        answer["verdict"] = "APPROVED"
+        with self.assertRaises(ValueError):
+            validate(answer, result["artifact_hash"])
+
+    def test_nonzero_exit_preserved_even_with_output(self):
+        result = self.run_review({"claude": "fail"})
+        self.assertEqual(result["attempts"][0]["exit_code"], 7)
+
+    def test_doctor_does_not_call_model(self):
+        result = doctor(["claude"], {"executables": {"claude": [sys.executable, str(FAKE), "fail"]}})
+        self.assertEqual(result["checks"][0]["status"], "compatible_help")
+
+    def test_cli_returns_changes_exit_code(self):
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"executables": {"grok": [sys.executable, str(FAKE), "changes"]}}), encoding="utf-8")
+        proc = subprocess.run([sys.executable, "-m", "frontier_advisor", "--config", str(config),
+                               "consult", "--brief", str(self.brief), "--provider", "grok",
+                               "--runs", str(self.root / "runs")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "CHANGES_REQUIRED")
+
+
+if __name__ == "__main__":
+    unittest.main()

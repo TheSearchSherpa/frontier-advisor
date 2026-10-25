@@ -1,0 +1,106 @@
+"""Small provider adapters. No model IDs or subscription assumptions baked in."""
+import json
+import os
+from pathlib import Path
+import shutil
+from .contract import parse_json
+
+PROVIDERS = ("codex", "claude", "gemini", "grok")
+PACKAGES = {"codex": "@openai/codex", "claude": "@anthropic-ai/claude-code", "gemini": "@google/gemini-cli"}
+REQUIRED = {
+    "codex": ["--ephemeral", "--output-schema", "--ignore-user-config", "--sandbox"],
+    "claude": ["--safe-mode", "--tools", "--strict-mcp-config", "--json-schema", "--no-session-persistence"],
+    "gemini": ["--approval-mode", "--policy", "--output-format", "--extensions"],
+    "grok": ["--prompt-file", "--sandbox", "--no-subagents", "--disable-web-search", "--json-schema"],
+}
+
+
+def executable(provider, override=None):
+    if override is not None:
+        if not isinstance(override, list) or not override or not all(isinstance(x, str) for x in override):
+            raise ValueError("Executable override must be a nonempty argv array")
+        resolved = shutil.which(override[0])
+        if not resolved:
+            raise ValueError(f"Executable not found: {override[0]}")
+        if Path(resolved).suffix.lower() in (".cmd", ".bat", ".ps1"):
+            raise ValueError("Use a native executable or node plus a JS entrypoint, not a shell script")
+        return [resolved, *override[1:]]
+    found = shutil.which(provider)
+    if not found:
+        raise ValueError(f"{provider} is not on PATH; install and authenticate its CLI first")
+    path = Path(found)
+    if os.name != "nt" or path.suffix.lower() not in (".cmd", ".bat", ".ps1"):
+        return [str(path)]
+    # Resolve known npm packages rather than sending user content through cmd.exe.
+    package = path.parent / "node_modules" / PACKAGES.get(provider, "__unsupported__")
+    try:
+        metadata = json.loads((package / "package.json").read_text(encoding="utf-8"))
+        entry = (package / metadata["bin"][provider]).resolve()
+        entry.relative_to(package.resolve())
+        if not entry.is_file():
+            raise ValueError("Entrypoint missing")
+        if entry.suffix.lower() == ".exe":
+            return [str(entry)]
+        node = shutil.which("node")
+        if node and entry.suffix.lower() in (".js", ".mjs", ".cjs"):
+            return [node, str(entry)]
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    raise ValueError(f"Cannot safely resolve {provider}'s Windows shim; configure a native executable argv")
+
+
+def command(provider, base, work, schema_text, model=None):
+    model_args = ["--model", model] if model else []
+    if provider == "codex":
+        args = ["exec", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",
+                "--skip-git-repo-check", "--color", "never", "--json",
+                "--output-schema", str(work / "schema.json"),
+                "--output-last-message", str(work / "answer.json"), *model_args, "-"]
+        stdin = work / "prompt.txt"
+    elif provider == "claude":
+        args = ["-p", "--safe-mode", "--no-session-persistence", "--strict-mcp-config",
+                "--tools", "", "--disallowedTools", "mcp__*", "--permission-mode", "dontAsk",
+                "--output-format", "json", "--json-schema", schema_text, *model_args]
+        stdin = work / "prompt.txt"
+    elif provider == "gemini":
+        args = ["-p", "Review the evidence on stdin and return only the requested JSON.",
+                "--approval-mode", "plan", "--policy", str(work / "deny-tools.toml"),
+                "--extensions", "none", "--output-format", "json", *model_args]
+        stdin = work / "prompt.txt"
+    else:
+        args = ["--prompt-file", str(work / "prompt.txt"), "--sandbox", "read-only",
+                "--permission-mode", "dontAsk", "--no-subagents", "--disable-web-search",
+                "--json-schema", schema_text, "--max-turns", "2", *model_args]
+        stdin = None
+    return base + args, stdin
+
+
+def decode(provider, stdout, work, limit):
+    usage = None
+    if provider == "codex":
+        answer = work / "answer.json"
+        if not answer.is_file() or answer.stat().st_size > limit:
+            raise ValueError("Missing or oversized final Codex answer")
+        value = parse_json(answer.read_text(encoding="utf-8"))
+        for line in stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "turn.completed":
+                usage = event.get("usage")
+    else:
+        envelope = parse_json(stdout)
+        if not isinstance(envelope, dict):
+            raise ValueError("Expected an object response")
+        if envelope.get("is_error") or envelope.get("error"):
+            raise ValueError("Provider reported an error in its response")
+        usage = envelope.get("usage", envelope.get("stats"))
+        if "verdict" in envelope:
+            value = envelope
+        else:
+            value = envelope.get("structured_output", envelope.get("structuredOutput",
+                                 envelope.get("response", envelope.get("result", envelope.get("text")))))
+            if isinstance(value, str):
+                value = parse_json(value)
+    return value, usage
