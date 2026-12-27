@@ -84,9 +84,12 @@ class AdvisorTests(unittest.TestCase):
             self.assertTrue(dict(os.environ) == before, "provider_env changed os.environ")
         base = {"KEEP": "yes", **GROK_POLLUTED}
         before = dict(base)
-        self.assertEqual(provider_env("grok", base), {"KEEP": "yes", **GROK_ISOLATION})
-        self.assertEqual(base, before)
-        self.assertEqual(provider_env("grok", {}), GROK_ISOLATION)
+        # Fixed messages throughout: a dictionary diff here could print an inherited environment.
+        self.assertTrue(provider_env("grok", base) == {"KEEP": "yes", **GROK_ISOLATION},
+                        "an explicit base_env was not used as given, plus the switches")
+        self.assertTrue(base == before, "provider_env changed its base_env")
+        self.assertTrue(provider_env("grok", {}) == GROK_ISOLATION,
+                        "an empty base_env did not yield exactly the switches")
 
     def test_windows_drops_other_spellings_of_a_switch(self):
         base = {"Grok_Workflows": "1", "grok_claude_hooks_enabled": "1", "KEEP": "yes"}
