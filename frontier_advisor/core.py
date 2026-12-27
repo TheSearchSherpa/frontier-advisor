@@ -7,7 +7,7 @@ import time
 import uuid
 from .contract import schema, validate
 from .process import execute
-from .providers import command, decode, executable, REQUIRED
+from .providers import command, decode, executable, provider_env, REQUIRED
 
 PROFILES = {
     "code": "Find concrete correctness, security and lifecycle defects. Cite packet files and line numbers. Do not invent executed tests.",
@@ -177,7 +177,8 @@ def consult(root, brief, files, providers, runs, profile="code", mode="consult",
             try:
                 base = executable(provider, config.get("executables", {}).get(provider))
                 argv, stdin = command(provider, base, work, schema_text, attempt["requested_model"])
-                execution = execute(argv, work, stdin, min(timeout, remaining), output_limit)
+                execution = execute(argv, work, stdin, min(timeout, remaining), output_limit,
+                                    env=provider_env(provider))
                 attempt.update({k: execution[k] for k in ("status", "exit_code", "elapsed_seconds")})
                 (attempt_dir / "stdout.txt").write_text(execution["stdout"], encoding="utf-8")
                 (attempt_dir / "stderr.txt").write_text(execution["stderr"], encoding="utf-8")

@@ -11,6 +11,10 @@ Install and authenticate your selected vendor CLI using its own instructions. Fr
 
 Antigravity's `agy` is a different CLI from `gemini` and is not included as a first-release adapter. Cursor and Antigravity IDE agents can be callers if they can execute this runner. Calling another IDE's already-open agent session is not implemented.
 
+### Grok headless isolation
+
+For `consult` and `council` calls to Grok, the runner sets `GROK_*` environment variables in the child process that turn off Claude and Cursor hooks, MCP servers, rules and skills, managed MCP servers, workflows, backend search, the session registry and experiments. Without them, a headless Grok call on Windows can stall until timeout while loading those integrations. These values override any already set in your shell; your own environment is not modified. The list is `GROK_HEADLESS_ENV` in `frontier_advisor/providers.py`. Other providers inherit the environment unchanged, and `doctor` does not apply these settings.
+
 ## Check before running
 
 ```console

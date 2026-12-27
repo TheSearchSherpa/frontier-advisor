@@ -13,6 +13,30 @@ REQUIRED = {
     "gemini": ["--approval-mode", "--policy", "--output-format", "--extensions"],
     "grok": ["--prompt-file", "--sandbox", "--no-subagents", "--disable-web-search", "--json-schema"],
 }
+# Headless Grok otherwise loads the user's Claude/Cursor hooks and MCP servers and can stall.
+GROK_HEADLESS_ENV = {
+    "GROK_DISABLE_EXPERIMENTS": "1",
+    "GROK_SESSION_REGISTRY": "0",
+    "GROK_BACKEND_SEARCH": "0",
+    "GROK_WORKFLOWS": "0",
+    "GROK_MANAGED_MCPS_ENABLED": "0",
+    "GROK_CLAUDE_HOOKS_ENABLED": "0",
+    "GROK_CLAUDE_MCPS_ENABLED": "0",
+    "GROK_CLAUDE_RULES_ENABLED": "0",
+    "GROK_CLAUDE_SKILLS_ENABLED": "0",
+    "GROK_CURSOR_HOOKS_ENABLED": "0",
+    "GROK_CURSOR_MCPS_ENABLED": "0",
+    "GROK_CURSOR_RULES_ENABLED": "0",
+    "GROK_CURSOR_SKILLS_ENABLED": "0",
+}
+
+
+def provider_env(provider, base_env=None):
+    """Return an isolated environment copy for Grok, or None to inherit unchanged."""
+    if provider != "grok":
+        return None
+    # Override rather than default, so inherited values cannot re-enable integrations.
+    return {**(os.environ if base_env is None else base_env), **GROK_HEADLESS_ENV}
 
 
 def executable(provider, override=None):

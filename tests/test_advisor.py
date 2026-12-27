@@ -12,9 +12,19 @@ from unittest.mock import MagicMock, patch
 from frontier_advisor.contract import validate
 from frontier_advisor.core import capture, consult, doctor, stale
 from frontier_advisor.process import execute
-from frontier_advisor.providers import decode
+from frontier_advisor.providers import decode, provider_env
 
 FAKE = Path(__file__).with_name("fake_cli.py").resolve()
+# Spelled out rather than imported, so a dropped or altered key fails the tests.
+GROK_ISOLATION = {
+    "GROK_DISABLE_EXPERIMENTS": "1", "GROK_SESSION_REGISTRY": "0", "GROK_BACKEND_SEARCH": "0",
+    "GROK_WORKFLOWS": "0", "GROK_MANAGED_MCPS_ENABLED": "0",
+    "GROK_CLAUDE_HOOKS_ENABLED": "0", "GROK_CLAUDE_MCPS_ENABLED": "0",
+    "GROK_CLAUDE_RULES_ENABLED": "0", "GROK_CLAUDE_SKILLS_ENABLED": "0",
+    "GROK_CURSOR_HOOKS_ENABLED": "0", "GROK_CURSOR_MCPS_ENABLED": "0",
+    "GROK_CURSOR_RULES_ENABLED": "0", "GROK_CURSOR_SKILLS_ENABLED": "0",
+}
+GROK_POLLUTED = {key: "0" if value == "1" else "1" for key, value in GROK_ISOLATION.items()}
 
 
 class AdvisorTests(unittest.TestCase):
@@ -39,6 +49,38 @@ class AdvisorTests(unittest.TestCase):
                 result = self.run_review({provider: "ok"})
                 self.assertEqual(result["status"], "APPROVED")
                 self.assertEqual(len(result["attempts"]), 1)
+
+    def popen_env(self, provider):
+        # OSError stops at the launch boundary, so no provider process ever starts.
+        with patch("frontier_advisor.process.subprocess.Popen", side_effect=OSError("not launched")) as popen:
+            self.run_review({provider: "ok"})
+        popen.assert_called_once()
+        return popen.call_args.kwargs["env"]
+
+    def test_grok_isolation_overrides_polluted_environment(self):
+        self.assertEqual(len(GROK_ISOLATION), 13)
+        with patch.dict(os.environ, {**GROK_POLLUTED, "FRONTIER_ADVISOR_TEST_MARKER": "kept"}):
+            env = self.popen_env("grok")
+        self.assertIsNotNone(env, "Grok launched with the inherited environment")
+        self.assertEqual({key: env.get(key) for key in GROK_ISOLATION}, GROK_ISOLATION)
+        self.assertEqual(env["FRONTIER_ADVISOR_TEST_MARKER"], "kept")
+
+    def test_other_providers_inherit_environment(self):
+        for provider in ("codex", "claude", "gemini"):
+            with self.subTest(provider=provider):
+                self.assertIsNone(self.popen_env(provider))
+
+    def test_provider_env_does_not_mutate_its_source(self):
+        with patch.dict(os.environ, GROK_POLLUTED):
+            before = dict(os.environ)
+            env = provider_env("grok")
+            env["FRONTIER_ADVISOR_TEST_MARKER"] = "child only"
+            self.assertEqual(dict(os.environ), before)
+        base = {"KEEP": "yes", **GROK_POLLUTED}
+        before = dict(base)
+        self.assertEqual(provider_env("grok", base), {"KEEP": "yes", **GROK_ISOLATION})
+        self.assertEqual(base, before)
+        self.assertEqual(provider_env("grok", {}), GROK_ISOLATION)
 
     def test_sanitized_live_grok_response(self):
         text = (FAKE.parent / "fixtures/grok-build-1.0.67.json").read_text(encoding="utf-8")
