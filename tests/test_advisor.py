@@ -144,6 +144,28 @@ class AdvisorTests(unittest.TestCase):
             self.sure(env.get("Grok_Workflows") == "1", "a differently spelled variable was dropped off Windows")
             self.sure(env.get("GROK_WORKFLOWS") == "0", "the switch was not set off Windows")
 
+    def test_grok_launch_restricts_tools_and_mcp(self):
+        with patch("frontier_advisor.process.subprocess.Popen", side_effect=OSError("not launched")) as popen:
+            self.run_review({"grok": "ok"})
+        self.assertEqual(popen.call_count, 1)
+        argv = popen.call_args.args[0]
+        # Spelled out rather than imported, so a dropped or altered limit fails the test.
+        for flag, value in (("--tools", "todo_write"), ("--disallowed-tools", "search_tool,use_tool"),
+                            ("--deny", "MCPTool(*)"), ("--permission-mode", "dontAsk")):
+            with self.subTest(flag=flag):
+                self.assertEqual(argv.count(flag), 1)
+                self.assertEqual(argv[argv.index(flag) + 1], value)
+        for flag in ("--always-approve", "--allow", "--allowed-tools", "--allowedTools"):
+            self.assertNotIn(flag, argv)
+
+    def test_doctor_requires_grok_tool_limit_flags(self):
+        config = {"executables": {"grok": [sys.executable, str(FAKE), "ok"]}}
+        self.assertEqual(doctor(["grok"], config)["checks"][0]["status"], "compatible_help")
+        with patch("frontier_advisor.core.execute") as run:
+            run.return_value = {"status": "completed", "exit_code": 0, "stderr": "",
+                                "stdout": "--prompt-file --sandbox --no-subagents --disable-web-search --json-schema --tools"}
+            self.assertNotEqual(doctor(["grok"], config)["checks"][0]["status"], "compatible_help")
+
     def test_sanitized_live_grok_response(self):
         text = (FAKE.parent / "fixtures/grok-build-1.0.67.json").read_text(encoding="utf-8")
         review, usage = decode("grok", text, self.root, 262144)

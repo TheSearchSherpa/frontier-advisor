@@ -17,7 +17,19 @@ For `consult` and `council` calls to Grok, the runner sets `GROK_*` environment 
 
 Measured on Windows with Grok 1.0.116. In `grok inspect`, without the switches Grok listed 5 hook load errors, loaded a global `CLAUDE.md` and two Claude rule files as project instructions, and had 213 skills active; with the switches it listed no hook load errors, loaded neither `CLAUDE.md` nor the rule files, and had 153 skills active. In a live consult, Grok's start-up line went from "Hooks loaded with 5 errors" to "Hooks loaded with 1 error". A live consult completed with and without the switches (three runs of 15 to 28 seconds), so a stall was not reproduced and no speed-up is claimed: treat the switches as isolation and noise reduction, not as a proven fix for a hang.
 
-Not covered: Grok's own user configuration. Hooks, plugins, skills and MCP servers that you configured in Grok itself still load (the one remaining hook error above comes from there), and the Grok call still runs with `--permission-mode dontAsk`. If your Grok profile has MCP servers that should not be reachable from an unattended review, remove or disable them in Grok.
+### Grok tool limits
+
+The evidence is inlined in the prompt, so a Grok review needs no tool. The Grok call passes `--tools todo_write --disallowed-tools search_tool,use_tool --deny "MCPTool(*)"` (`GROK_TOOL_LIMITS` in `frontier_advisor/providers.py`):
+
+- `--tools` is an allowlist of built-in tools. An empty value does not narrow anything, so it names `todo_write`, which only edits an in-session checklist. This removes the shell, file read, write and edit, scheduler, media and other built-in tools.
+- `search_tool` and `use_tool` are how Grok discovers and calls MCP tools. The allowlist does not remove them, so they are removed by name.
+- The deny rule refuses any MCP tool call that is still attempted. In Grok, deny wins over allow and over auto-approval.
+
+`doctor` reports Grok as incompatible when its help lacks any of these three flags.
+
+Measured on Windows with Grok 1.0.116, using the runner's exact flags and a prompt that asks for a shell command writing a file. Without the limits Grok had 24 built-in tools (shell, file write and edit among them), ran the command and the file was created; a separate probe also reached a configured browser MCP server through `use_tool`. With the limits the only built-in tool was `todo_write`, the file was not created, and no MCP call was made. On that machine Grok also printed that `--sandbox read-only` is not enforced on the platform, so do not rely on the sandbox flag for containment there. A live consult with the limits returned a valid structured review in 11 seconds.
+
+Not covered: Grok's own user configuration still loads. Hooks, plugins and skills that you configured in Grok itself still load (the one remaining hook error above comes from there), and Grok still starts its configured MCP server processes and lists their tools; the limits above stop the review from calling them, not from starting them. The call still runs with `--permission-mode dontAsk`, which headless Grok needs to finish without a prompt. If an MCP server should not even start during an unattended review, remove or disable it in Grok.
 
 ## Check before running
 
