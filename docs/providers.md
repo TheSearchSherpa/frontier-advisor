@@ -25,7 +25,7 @@ The evidence is inlined in the prompt, so a Grok review needs no tool. The Grok 
 - `search_tool` and `use_tool` are how Grok discovers and calls MCP tools. The allowlist does not remove them, so they are removed by name.
 - The deny rule refuses any MCP tool call that is still attempted. In Grok, deny wins over allow and over auto-approval.
 
-`doctor` reports Grok as incompatible when its help lacks any of these three flags.
+`doctor` reports Grok as incompatible when its help lacks any of these three flags. For every provider, `doctor` matches whole option names in the help text, so a longer option such as `--deny-list` does not satisfy `--deny`.
 
 Measured on Windows with Grok 1.0.116, using the runner's exact flags and a prompt that asks for a shell command writing a file. Without the limits Grok had 24 built-in tools (shell, file write and edit among them), ran the command and the file was created; a separate probe also reached a configured browser MCP server through `use_tool`. With the limits the only built-in tool was `todo_write`, the file was not created, and no MCP call was made. On that machine Grok also printed that `--sandbox read-only` is not enforced on the platform, so do not rely on the sandbox flag for containment there. A live consult with the limits returned a valid structured review in 11 seconds.
 

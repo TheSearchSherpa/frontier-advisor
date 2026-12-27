@@ -158,13 +158,28 @@ class AdvisorTests(unittest.TestCase):
         for flag in ("--always-approve", "--allow", "--allowed-tools", "--allowedTools"):
             self.assertNotIn(flag, argv)
 
-    def test_doctor_requires_grok_tool_limit_flags(self):
+    def test_doctor_requires_each_grok_flag_as_a_whole_option(self):
         config = {"executables": {"grok": [sys.executable, str(FAKE), "ok"]}}
-        self.assertEqual(doctor(["grok"], config)["checks"][0]["status"], "compatible_help")
-        with patch("frontier_advisor.core.execute") as run:
-            run.return_value = {"status": "completed", "exit_code": 0, "stderr": "",
-                                "stdout": "--prompt-file --sandbox --no-subagents --disable-web-search --json-schema --tools"}
-            self.assertNotEqual(doctor(["grok"], config)["checks"][0]["status"], "compatible_help")
+        # Spelled out rather than imported, so a flag dropped from the requirement fails the test.
+        required = ["--prompt-file", "--sandbox", "--no-subagents", "--disable-web-search",
+                    "--json-schema", "--tools", "--disallowed-tools", "--deny"]
+
+        def check(help_text):
+            with patch("frontier_advisor.core.execute") as run:
+                run.return_value = {"status": "completed", "exit_code": 0, "stderr": "", "stdout": help_text}
+                return doctor(["grok"], config)["checks"][0]
+
+        full = check("  " + " <VALUE>\n      ".join(required) + " <VALUE>\n")
+        self.assertEqual((full["status"], full["missing_flags"]), ("compatible_help", []))
+        for flag in required:
+            with self.subTest(missing=flag):
+                result = check(" ".join(other for other in required if other != flag))
+                self.assertEqual((result["status"], result["missing_flags"]),
+                                 ("incompatible_or_unavailable", [flag]))
+            with self.subTest(longer_name=flag):
+                # A longer option that merely starts or ends with the name is a different option.
+                lookalikes = " ".join([flag + "-list", "--no" + flag[1:]] + [o for o in required if o != flag])
+                self.assertEqual(check(lookalikes)["missing_flags"], [flag])
 
     def test_sanitized_live_grok_response(self):
         text = (FAKE.parent / "fixtures/grok-build-1.0.67.json").read_text(encoding="utf-8")
