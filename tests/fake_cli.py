@@ -7,7 +7,7 @@ from pathlib import Path
 
 mode = sys.argv[1]
 if "--help" in sys.argv:
-    print("--ephemeral --output-schema --ignore-user-config --sandbox --safe-mode --tools --strict-mcp-config --json-schema --no-session-persistence --approval-mode --policy --output-format --extensions --prompt-file --no-subagents --disable-web-search")
+    print("--ephemeral --output-schema --ignore-user-config --sandbox --safe-mode --tools --strict-mcp-config --json-schema --no-session-persistence --approval-mode --policy --output-format --extensions --prompt-file --no-subagents --disable-web-search --disallowed-tools --deny")
     raise SystemExit(0)
 if "--prompt-file" in sys.argv:
     prompt = Path(sys.argv[sys.argv.index("--prompt-file") + 1]).read_text(encoding="utf-8")

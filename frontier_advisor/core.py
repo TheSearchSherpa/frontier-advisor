@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 import time
 import uuid
@@ -213,7 +214,9 @@ def doctor(providers, config):
                 base = executable(provider, config.get("executables", {}).get(provider))
                 argv = base + (["exec", "--help"] if provider == "codex" else ["--help"])
                 response = execute(argv, Path(temp), None, 15)
-                missing = [flag for flag in REQUIRED[provider] if flag not in response["stdout"]]
+                # Whole option names only: "--deny" must not be satisfied by "--deny-list".
+                missing = [flag for flag in REQUIRED[provider]
+                           if not re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", response["stdout"])]
                 results.append({"provider": provider, "status": "compatible_help" if response["status"] == "completed" and not missing else "incompatible_or_unavailable",
                                 "missing_flags": missing, "executable": base})
             except ValueError as exc:

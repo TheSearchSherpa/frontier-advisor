@@ -11,8 +11,15 @@ REQUIRED = {
     "codex": ["--ephemeral", "--output-schema", "--ignore-user-config", "--sandbox"],
     "claude": ["--safe-mode", "--tools", "--strict-mcp-config", "--json-schema", "--no-session-persistence"],
     "gemini": ["--approval-mode", "--policy", "--output-format", "--extensions"],
-    "grok": ["--prompt-file", "--sandbox", "--no-subagents", "--disable-web-search", "--json-schema"],
+    "grok": ["--prompt-file", "--sandbox", "--no-subagents", "--disable-web-search", "--json-schema",
+             "--tools", "--disallowed-tools", "--deny"],
 }
+# The evidence is in the prompt, so a Grok review needs no tool. --tools is an allowlist that
+# an empty value does not narrow, so it names one inert built-in; search_tool and use_tool are
+# how Grok reaches MCP servers and stay available unless removed by name; the deny rule
+# refuses any MCP tool call that is still attempted.
+GROK_TOOL_LIMITS = ["--tools", "todo_write", "--disallowed-tools", "search_tool,use_tool",
+                    "--deny", "MCPTool(*)"]
 # Headless Grok otherwise loads the user's Claude and Cursor hooks, rules, skills, agent
 # instructions and MCP servers into the review: slower, noisier and not independent.
 GROK_HEADLESS_ENV = {
@@ -104,7 +111,7 @@ def command(provider, base, work, schema_text, model=None):
     else:
         args = ["--prompt-file", str(work / "prompt.txt"), "--sandbox", "read-only",
                 "--permission-mode", "dontAsk", "--no-subagents", "--disable-web-search",
-                "--json-schema", schema_text, "--max-turns", "2", *model_args]
+                *GROK_TOOL_LIMITS, "--json-schema", schema_text, "--max-turns", "2", *model_args]
         stdin = None
     return base + args, stdin
 
