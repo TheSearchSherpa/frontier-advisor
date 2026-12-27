@@ -27,14 +27,24 @@ GROK_ISOLATION = {
     "GROK_CURSOR_AGENTS_ENABLED": "0",
 }
 GROK_POLLUTED = {key: "0" if value == "1" else "1" for key, value in GROK_ISOLATION.items()}
-# The whole parent environment these tests ever see: synthetic, so nothing real can be printed.
+# The parent environment of the environment tests: synthetic, so nothing real can be printed.
 GROK_SYNTHETIC_PARENT = {"FRONTIER_ADVISOR_TEST_MARKER": "kept", **GROK_POLLUTED}
+# Every other test runs with this one. A real child process on Windows needs the system
+# directory, which is not a secret; nothing else is carried over from the real environment.
+SUITE_ENVIRON = {"FRONTIER_ADVISOR_TEST_MARKER": "kept",
+                 **{key: os.environ[key] for key in ("SYSTEMROOT",) if key in os.environ}}
 
 
 class AdvisorTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        # No test ever holds the real environment. Grok is launched with a copy of os.environ,
+        # and a failure can print that copy (with --locals, every local variable in every
+        # frame), so os.environ is a synthetic mapping for the whole of every test.
+        suite_environ = self.synthetic_environ(SUITE_ENVIRON)
+        suite_environ.start()
+        self.addCleanup(suite_environ.stop)
         self.root = Path(self.temp.name)
         self.brief = self.root / "brief.md"
         self.brief.write_text("Review the supplied function. $(echo unsafe) & | ` %PATH%", encoding="utf-8")
@@ -60,10 +70,9 @@ class AdvisorTests(unittest.TestCase):
         self.assertTrue(condition is True, message)
 
     def synthetic_environ(self, values=None):
-        # These tests never look at the real environment. A failure can print operands, mock
-        # calls or (with --locals) every local variable, and a real environment holds
-        # credentials, so os.environ is replaced outright for the duration.
-        return patch.dict(os.environ, GROK_SYNTHETIC_PARENT if values is None else values, clear=True)
+        # Swaps the mapping for a new dict instead of editing the real one in place, so nothing
+        # keeps a copy of the real values to put back and a stray reference stays synthetic.
+        return patch.object(os, "environ", dict(GROK_SYNTHETIC_PARENT if values is None else values))
 
     def popen_env(self, provider):
         # OSError stops at the launch boundary, so no provider process ever starts.
@@ -72,7 +81,6 @@ class AdvisorTests(unittest.TestCase):
                 self.run_review({provider: "ok"})
             launches = popen.call_count
             passed = popen.call_args.kwargs["env"] if launches == 1 else None
-            # Copy inside the block, so nothing returned can alias os.environ once it is restored.
             return launches, passed is os.environ, None if passed is None else dict(passed)
 
     def test_grok_isolation_overrides_polluted_environment(self):
@@ -103,8 +111,6 @@ class AdvisorTests(unittest.TestCase):
             aliased = child is os.environ
             if not aliased:
                 child["FRONTIER_ADVISOR_CHILD_ONLY"] = "child only"
-            # Drop the reference at once. unittest renders locals after this block has put the
-            # real environment back, so a local that aliases os.environ would print it.
             child = None
             self.sure(not aliased, "provider_env returned os.environ itself, not a copy")
             self.sure(dict(os.environ) == before, "provider_env changed os.environ")
@@ -325,7 +331,8 @@ class AdvisorTests(unittest.TestCase):
         config.write_text(json.dumps({"executables": {"grok": [sys.executable, str(FAKE), "changes"]}}), encoding="utf-8")
         proc = subprocess.run([sys.executable, "-m", "frontier_advisor", "--config", str(config),
                                "consult", "--brief", str(self.brief), "--provider", "grok",
-                               "--runs", str(self.root / "runs")], capture_output=True, text=True)
+                               "--runs", str(self.root / "runs")], capture_output=True, text=True,
+                              env=dict(os.environ))
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["status"], "CHANGES_REQUIRED")
 
