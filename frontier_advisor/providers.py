@@ -13,7 +13,8 @@ REQUIRED = {
     "gemini": ["--approval-mode", "--policy", "--output-format", "--extensions"],
     "grok": ["--prompt-file", "--sandbox", "--no-subagents", "--disable-web-search", "--json-schema"],
 }
-# Headless Grok otherwise loads the user's Claude/Cursor hooks and MCP servers and can stall.
+# Headless Grok otherwise loads the user's Claude and Cursor hooks, rules, skills, agent
+# instructions and MCP servers into the review: slower, noisier and not independent.
 GROK_HEADLESS_ENV = {
     "GROK_DISABLE_EXPERIMENTS": "1",
     "GROK_SESSION_REGISTRY": "0",
@@ -24,10 +25,12 @@ GROK_HEADLESS_ENV = {
     "GROK_CLAUDE_MCPS_ENABLED": "0",
     "GROK_CLAUDE_RULES_ENABLED": "0",
     "GROK_CLAUDE_SKILLS_ENABLED": "0",
+    "GROK_CLAUDE_AGENTS_ENABLED": "0",
     "GROK_CURSOR_HOOKS_ENABLED": "0",
     "GROK_CURSOR_MCPS_ENABLED": "0",
     "GROK_CURSOR_RULES_ENABLED": "0",
     "GROK_CURSOR_SKILLS_ENABLED": "0",
+    "GROK_CURSOR_AGENTS_ENABLED": "0",
 }
 
 
@@ -36,7 +39,14 @@ def provider_env(provider, base_env=None):
     if provider != "grok":
         return None
     # Override rather than default, so inherited values cannot re-enable integrations.
-    return {**(os.environ if base_env is None else base_env), **GROK_HEADLESS_ENV}
+    env = dict(os.environ if base_env is None else base_env)
+    if os.name == "nt":
+        # Windows variable names are case-insensitive, so another spelling of a switch
+        # would sit beside the override and could be the one the child resolves.
+        for key in [key for key in env if key.upper() in GROK_HEADLESS_ENV]:
+            del env[key]
+    env.update(GROK_HEADLESS_ENV)
+    return env
 
 
 def executable(provider, override=None):

@@ -21,8 +21,10 @@ GROK_ISOLATION = {
     "GROK_WORKFLOWS": "0", "GROK_MANAGED_MCPS_ENABLED": "0",
     "GROK_CLAUDE_HOOKS_ENABLED": "0", "GROK_CLAUDE_MCPS_ENABLED": "0",
     "GROK_CLAUDE_RULES_ENABLED": "0", "GROK_CLAUDE_SKILLS_ENABLED": "0",
+    "GROK_CLAUDE_AGENTS_ENABLED": "0",
     "GROK_CURSOR_HOOKS_ENABLED": "0", "GROK_CURSOR_MCPS_ENABLED": "0",
     "GROK_CURSOR_RULES_ENABLED": "0", "GROK_CURSOR_SKILLS_ENABLED": "0",
+    "GROK_CURSOR_AGENTS_ENABLED": "0",
 }
 GROK_POLLUTED = {key: "0" if value == "1" else "1" for key, value in GROK_ISOLATION.items()}
 
@@ -54,11 +56,13 @@ class AdvisorTests(unittest.TestCase):
         # OSError stops at the launch boundary, so no provider process ever starts.
         with patch("frontier_advisor.process.subprocess.Popen", side_effect=OSError("not launched")) as popen:
             self.run_review({provider: "ok"})
-        popen.assert_called_once()
+        # Compare the count rather than use assert_called_once: its failure message prints the
+        # call arguments, and an environment can hold credentials.
+        self.assertEqual(popen.call_count, 1)
         return popen.call_args.kwargs["env"]
 
     def test_grok_isolation_overrides_polluted_environment(self):
-        self.assertEqual(len(GROK_ISOLATION), 13)
+        self.assertEqual(len(GROK_ISOLATION), 15)
         with patch.dict(os.environ, {**GROK_POLLUTED, "FRONTIER_ADVISOR_TEST_MARKER": "kept"}):
             env = self.popen_env("grok")
         self.assertIsNotNone(env, "Grok launched with the inherited environment")
@@ -68,19 +72,35 @@ class AdvisorTests(unittest.TestCase):
     def test_other_providers_inherit_environment(self):
         for provider in ("codex", "claude", "gemini"):
             with self.subTest(provider=provider):
-                self.assertIsNone(self.popen_env(provider))
+                # A fixed message: assertIsNone would print the whole environment on failure.
+                self.assertTrue(self.popen_env(provider) is None,
+                                "provider was launched with an explicit environment")
 
     def test_provider_env_does_not_mutate_its_source(self):
         with patch.dict(os.environ, GROK_POLLUTED):
             before = dict(os.environ)
             env = provider_env("grok")
             env["FRONTIER_ADVISOR_TEST_MARKER"] = "child only"
-            self.assertEqual(dict(os.environ), before)
+            self.assertTrue(dict(os.environ) == before, "provider_env changed os.environ")
         base = {"KEEP": "yes", **GROK_POLLUTED}
         before = dict(base)
         self.assertEqual(provider_env("grok", base), {"KEEP": "yes", **GROK_ISOLATION})
         self.assertEqual(base, before)
         self.assertEqual(provider_env("grok", {}), GROK_ISOLATION)
+
+    def test_windows_drops_other_spellings_of_a_switch(self):
+        base = {"Grok_Workflows": "1", "grok_claude_hooks_enabled": "1", "KEEP": "yes"}
+        with patch("frontier_advisor.providers.os.name", "nt"):
+            env = provider_env("grok", base)
+        self.assertEqual(sorted(key for key in env if key.upper().startswith("GROK_")),
+                         sorted(GROK_ISOLATION))
+        self.assertEqual(env["KEEP"], "yes")
+        self.assertEqual(sorted(base), ["Grok_Workflows", "KEEP", "grok_claude_hooks_enabled"])
+        # Elsewhere names are case-sensitive: a differently spelled variable is a different one.
+        with patch("frontier_advisor.providers.os.name", "posix"):
+            env = provider_env("grok", base)
+        self.assertEqual(env["Grok_Workflows"], "1")
+        self.assertEqual(env["GROK_WORKFLOWS"], "0")
 
     def test_sanitized_live_grok_response(self):
         text = (FAKE.parent / "fixtures/grok-build-1.0.67.json").read_text(encoding="utf-8")
