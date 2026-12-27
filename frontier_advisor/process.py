@@ -22,7 +22,7 @@ def terminate_tree(proc):
         proc.kill()
 
 
-def execute(argv, cwd, input_path, timeout, output_limit=262144):
+def execute(argv, cwd, input_path, timeout, output_limit=262144, env=None):
     start = time.monotonic()
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
     chunks = [bytearray(), bytearray()]
@@ -51,7 +51,7 @@ def execute(argv, cwd, input_path, timeout, output_limit=262144):
             with open(input_path, "rb") if input_path else open(os.devnull, "rb") as source:
                 proc = subprocess.Popen(argv, cwd=str(cwd), stdin=source,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        shell=False, **flags)
+                                        shell=False, env=env, **flags)
         except OSError as exc:
             return {"status": "unavailable", "exit_code": None, "stdout": "", "stderr": str(exc), "elapsed_seconds": 0}
         # Cleanup protection includes partially constructed/started drain threads.

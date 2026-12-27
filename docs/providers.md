@@ -11,6 +11,14 @@ Install and authenticate your selected vendor CLI using its own instructions. Fr
 
 Antigravity's `agy` is a different CLI from `gemini` and is not included as a first-release adapter. Cursor and Antigravity IDE agents can be callers if they can execute this runner. Calling another IDE's already-open agent session is not implemented.
 
+### Grok headless isolation
+
+For `consult` and `council` calls to Grok, the runner sets `GROK_*` environment variables in the child process that turn off what Grok would otherwise import from other tools: Claude and Cursor hooks, MCP servers, rules, skills and agent instructions, plus managed MCP servers, workflows, backend search, the session registry and experiments. These values override any already set in your shell, including a differently cased spelling on Windows; your own environment is not modified. The list is `GROK_HEADLESS_ENV` in `frontier_advisor/providers.py`. Other providers inherit the environment unchanged, and `doctor` does not apply these settings.
+
+Measured on Windows with Grok 1.0.116. In `grok inspect`, without the switches Grok listed 5 hook load errors, loaded a global `CLAUDE.md` and two Claude rule files as project instructions, and had 213 skills active; with the switches it listed no hook load errors, loaded neither `CLAUDE.md` nor the rule files, and had 153 skills active. In a live consult, Grok's start-up line went from "Hooks loaded with 5 errors" to "Hooks loaded with 1 error". A live consult completed with and without the switches (three runs of 15 to 28 seconds), so a stall was not reproduced and no speed-up is claimed: treat the switches as isolation and noise reduction, not as a proven fix for a hang.
+
+Not covered: Grok's own user configuration. Hooks, plugins, skills and MCP servers that you configured in Grok itself still load (the one remaining hook error above comes from there), and the Grok call still runs with `--permission-mode dontAsk`. If your Grok profile has MCP servers that should not be reachable from an unattended review, remove or disable them in Grok.
+
 ## Check before running
 
 ```console
