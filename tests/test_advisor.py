@@ -52,58 +52,71 @@ class AdvisorTests(unittest.TestCase):
                 self.assertEqual(result["status"], "APPROVED")
                 self.assertEqual(len(result["attempts"]), 1)
 
+    def sure(self, condition, message):
+        # Every environment check in these tests goes through here. unittest's own comparison
+        # methods print both operands on failure, and an environment can hold credentials, so
+        # only a fixed message may reach the output.
+        self.assertTrue(condition is True, message)
+
     def popen_env(self, provider):
         # OSError stops at the launch boundary, so no provider process ever starts.
         with patch("frontier_advisor.process.subprocess.Popen", side_effect=OSError("not launched")) as popen:
             self.run_review({provider: "ok"})
-        # Compare the count rather than use assert_called_once: its failure message prints the
-        # call arguments, and an environment can hold credentials.
-        self.assertEqual(popen.call_count, 1)
+        self.sure(popen.call_count == 1, "the provider was not launched exactly once")
         return popen.call_args.kwargs["env"]
 
     def test_grok_isolation_overrides_polluted_environment(self):
-        self.assertEqual(len(GROK_ISOLATION), 15)
+        self.sure(len(GROK_ISOLATION) == 15, "the expected switch list is not 15 entries")
         with patch.dict(os.environ, {**GROK_POLLUTED, "FRONTIER_ADVISOR_TEST_MARKER": "kept"}):
             env = self.popen_env("grok")
-        self.assertIsNotNone(env, "Grok launched with the inherited environment")
-        self.assertEqual({key: env.get(key) for key in GROK_ISOLATION}, GROK_ISOLATION)
-        self.assertEqual(env["FRONTIER_ADVISOR_TEST_MARKER"], "kept")
+            self.sure(env is not None, "Grok launched with the inherited environment")
+            self.sure(env is not os.environ, "Grok was handed os.environ itself, not a copy")
+            wrong = sorted(key for key, value in GROK_ISOLATION.items() if env.get(key) != value)
+            marker_kept = env.get("FRONTIER_ADVISOR_TEST_MARKER") == "kept"
+        # Switch names are not secret, so naming the ones that are wrong is safe.
+        self.sure(wrong == [], f"switches not overridden: {', '.join(wrong)}")
+        self.sure(marker_kept, "an ordinary inherited variable did not reach Grok")
 
     def test_other_providers_inherit_environment(self):
         for provider in ("codex", "claude", "gemini"):
             with self.subTest(provider=provider):
-                # A fixed message: assertIsNone would print the whole environment on failure.
-                self.assertTrue(self.popen_env(provider) is None,
-                                "provider was launched with an explicit environment")
+                self.sure(self.popen_env(provider) is None,
+                          "provider was launched with an explicit environment")
 
     def test_provider_env_does_not_mutate_its_source(self):
         with patch.dict(os.environ, GROK_POLLUTED):
             before = dict(os.environ)
             env = provider_env("grok")
             env["FRONTIER_ADVISOR_TEST_MARKER"] = "child only"
-            self.assertTrue(dict(os.environ) == before, "provider_env changed os.environ")
+            self.sure(dict(os.environ) == before, "provider_env changed os.environ")
         base = {"KEEP": "yes", **GROK_POLLUTED}
         before = dict(base)
-        # Fixed messages throughout: a dictionary diff here could print an inherited environment.
-        self.assertTrue(provider_env("grok", base) == {"KEEP": "yes", **GROK_ISOLATION},
-                        "an explicit base_env was not used as given, plus the switches")
-        self.assertTrue(base == before, "provider_env changed its base_env")
-        self.assertTrue(provider_env("grok", {}) == GROK_ISOLATION,
-                        "an empty base_env did not yield exactly the switches")
+        self.sure(provider_env("grok", base) == {"KEEP": "yes", **GROK_ISOLATION},
+                  "an explicit base_env was not used as given, plus the switches")
+        self.sure(base == before, "provider_env changed its base_env")
+        self.sure(provider_env("grok", {}) == GROK_ISOLATION,
+                  "an empty base_env did not yield exactly the switches")
+        # Pin each platform's path: on Windows the case handling removes an inherited switch
+        # before the overrides are applied, which would hide a missing override elsewhere.
+        for system in ("posix", "nt"):
+            with patch("frontier_advisor.providers.os.name", system):
+                self.sure(provider_env("grok", dict(GROK_POLLUTED)) == GROK_ISOLATION,
+                          f"with os.name {system}, an inherited switch value survived")
 
     def test_windows_drops_other_spellings_of_a_switch(self):
         base = {"Grok_Workflows": "1", "grok_claude_hooks_enabled": "1", "KEEP": "yes"}
+        names = sorted(base)
         with patch("frontier_advisor.providers.os.name", "nt"):
             env = provider_env("grok", base)
-        self.assertEqual(sorted(key for key in env if key.upper().startswith("GROK_")),
-                         sorted(GROK_ISOLATION))
-        self.assertEqual(env["KEEP"], "yes")
-        self.assertEqual(sorted(base), ["Grok_Workflows", "KEEP", "grok_claude_hooks_enabled"])
+        self.sure(sorted(key for key in env if key.upper().startswith("GROK_")) == sorted(GROK_ISOLATION),
+                  "on Windows another spelling of a switch survived beside the override")
+        self.sure(env.get("KEEP") == "yes", "an ordinary base_env variable was lost")
+        self.sure(sorted(base) == names, "provider_env changed its base_env")
         # Elsewhere names are case-sensitive: a differently spelled variable is a different one.
         with patch("frontier_advisor.providers.os.name", "posix"):
             env = provider_env("grok", base)
-        self.assertEqual(env["Grok_Workflows"], "1")
-        self.assertEqual(env["GROK_WORKFLOWS"], "0")
+        self.sure(env.get("Grok_Workflows") == "1", "a differently spelled variable was dropped off Windows")
+        self.sure(env.get("GROK_WORKFLOWS") == "0", "the switch was not set off Windows")
 
     def test_sanitized_live_grok_response(self):
         text = (FAKE.parent / "fixtures/grok-build-1.0.67.json").read_text(encoding="utf-8")
